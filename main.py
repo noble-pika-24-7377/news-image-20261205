@@ -1,76 +1,66 @@
-# news-image-20261204: the entry image is entry.png beside this file.
-# The program copies it to the output directory (MAKEFUN_OUTPUT_DIR
-# locally, /output in the grader). Python 3.13, standard library only.
-# Deterministic: no network, no randomness, no timestamps in the output,
-# so two runs write byte-identical files.
-# Local run: mkdir -p out && MAKEFUN_OUTPUT_DIR=out python3 main.py
+#!/usr/bin/env python3
+"""Copy the bundled news image to /output/entry.png.
+
+The entry image ships in this repository as entry.png. This program
+copies it byte for byte, so every run writes exactly the same bytes.
+Standard library only; it touches no network.
+"""
 
 import os
-import shutil
+import struct
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, "entry.png")
-OUT_DIR = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-MAX_BYTES = 1048576
-MAX_SIDE = 1024
+
+EXPECTED_WIDTH = 1024
+EXPECTED_HEIGHT = 1024
 
 
-def fail(message):
-    sys.exit(f"entry.png rejected: {message}")
+def read_jpeg_size(path):
+    """Return the (width, height) stored in a JPEG file's SOF marker.
 
-
-size = os.path.getsize(SRC)
-if size > MAX_BYTES:
-    fail(f"is {size} bytes, over the 1 MiB cap")
-
-with open(SRC, "rb") as f:
-    head = f.read(8)
-
-is_png = head[0:4] == b"\x89PNG"
-is_jpeg = head[0:3] == b"\xff\xd8\xff"
-if not (is_png or is_jpeg):
-    fail("is neither a PNG nor a JPEG (first bytes do not match)")
-
-if is_png:
-    # Validate the PNG dimensions from the IHDR chunk (no image library).
-    with open(SRC, "rb") as f:
-        f.read(8)
-        length = int.from_bytes(f.read(4), "big")
-        chunk = f.read(4)
-        if chunk != b"IHDR" or length != 13:
-            fail("has no valid IHDR chunk")
-        width = int.from_bytes(f.read(4), "big")
-        height = int.from_bytes(f.read(4), "big")
-    if width > MAX_SIDE or height > MAX_SIDE:
-        fail(f"is {width}x{height}, over the 1024x1024 cap")
-
-if is_jpeg:
-    # Validate the JPEG dimensions from the first SOF marker (no library).
-    # Walk the marker segments until a Start Of Frame marker is found.
-    with open(SRC, "rb") as f:
-        data = f.read()
-    width = height = None
-    i = 2
-    while i + 9 < len(data):
-        if data[i] != 0xFF:
-            fail("has a malformed JPEG marker stream")
-        marker = data[i + 1]
-        if marker in (0xC0, 0xC1, 0xC2):
-            height = int.from_bytes(data[i + 5:i + 7], "big")
-            width = int.from_bytes(data[i + 7:i + 9], "big")
-            break
-        if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
-            i += 2
+    The entry image is a JPEG file named entry.png. Walk the JPEG
+    markers until a start-of-frame segment gives the dimensions.
+    """
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if data[:2] != b"\xff\xd8":
+        raise SystemExit("not a JPEG file: %s" % path)
+    pos = 2
+    while pos + 4 <= len(data):
+        if data[pos] != 0xFF:
+            raise SystemExit("bad JPEG marker in %s" % path)
+        marker = data[pos + 1]
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            pos += 2
             continue
-        seg_len = int.from_bytes(data[i + 2:i + 4], "big")
-        i += 2 + seg_len
-    if width is None or height is None:
-        fail("has no SOF marker to read dimensions from")
-    if width > MAX_SIDE or height > MAX_SIDE:
-        fail(f"is {width}x{height}, over the 1024x1024 cap")
+        length = struct.unpack(">H", data[pos + 2:pos + 4])[0]
+        if marker in (
+            0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+            0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+        ):
+            height, width = struct.unpack(">HH", data[pos + 5:pos + 9])
+            return width, height
+        pos += 2 + length
+    raise SystemExit("no SOF marker found in %s" % path)
 
-os.makedirs(OUT_DIR, exist_ok=True)
-shutil.copyfile(SRC, os.path.join(OUT_DIR, "entry.png"))
-print(f"copied entry.png ({size} bytes) to {os.path.join(OUT_DIR, 'entry.png')}",
-      file=sys.stderr)
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    source = os.path.join(here, "entry.png")
+    width, height = read_jpeg_size(source)
+    if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
+        raise SystemExit(
+            "entry.png must be %dx%d, got %dx%d"
+            % (EXPECTED_WIDTH, EXPECTED_HEIGHT, width, height)
+        )
+    with open(source, "rb") as handle:
+        data = handle.read()
+    os.makedirs("/output", exist_ok=True)
+    with open("/output/entry.png", "wb") as handle:
+        handle.write(data)
+    print("wrote /output/entry.png (%d bytes)" % len(data))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
